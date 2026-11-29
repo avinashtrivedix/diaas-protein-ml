@@ -133,10 +133,23 @@ min_diaas = st.sidebar.slider(
     step=0.05,
 )
 
+def get_gemini_api_key() -> str | None:
+    key = os.getenv("GEMINI_API_KEY")
+    if key:
+        return key
+    try:
+        return st.secrets.get("GEMINI_API_KEY")
+    except Exception:
+        return None
+    
+gemini_api_key = get_gemini_api_key()
+active_backend = "Cloud Gemini 3.8 Flash" if gemini_api_key else "Local Ollama (Llama 3.2)"
+
 # --- Two Modes: AI Natural Language vs. Direct Lab Controls ---
-tab_ai, tab_manual = st.tabs(["🤖 AI Constraint Parser (Local Llama 3.2)", "🎛️ Manual Lab Controls"])
+tab_ai, tab_manual = st.tabs(["🤖 AI Constraint Parser", "🎛️ Manual Lab Controls"])
 
 with tab_ai:
+    st.caption(f"Active Parser Backend: **{active_backend}**")
     user_input = st.text_area(
         "Describe your product requirements in plain English:",
         value="Build me the cheapest soy-free and gluten-free blend, and keep Hemp Seed under 20% because of the taste.",
@@ -145,14 +158,17 @@ with tab_ai:
 
     if st.button("Parse & Optimize", type="primary"):
         try:
-            with st.spinner("Llama 3.2 is extracting structured constraints..."):
-                parsed = parse_human_constraints(user_input, all_ingredients)
+            with st.spinner(f"{active_backend} is extracting structured constraints..."):
+                parsed = parse_human_constraints(user_input, all_ingredients, api_key=gemini_api_key)
         except Exception as exc:
-            st.warning(
-                "Local Ollama server (`llama3.2`) is unreachable. "
-                "Start Ollama locally to use AI parsing, or switch to the **Manual Lab Controls** tab."
-            )
-            st.caption(f"Connection detail: {exc}")
+            if gemini_api_key:
+                st.error(f"Cloud LLM request failed: {exc}")
+            else:
+                st.warning(
+                    "Local Ollama server (`llama3.2`) is unreachable. "
+                    "Start Ollama locally, set `GEMINI_API_KEY`, or switch to the **Manual Lab Controls** tab."
+                )
+                st.caption(f"Connection detail: {exc}")
         else:
             with st.expander("Validated Pydantic -> Solver Payload", expanded=True):
                 st.json(parsed)
