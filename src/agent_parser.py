@@ -1,6 +1,8 @@
 from typing import Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, Field
 from langchain_ollama import ChatOllama
+import os
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 
 class IngredientBound(BaseModel):
@@ -48,9 +50,18 @@ def _sanitize_bounds(
     return clean_bounds
 
 
-def parse_human_constraints(user_input: str, available_ingredients: List[str]) -> dict:
+def parse_human_constraints(user_input: str, available_ingredients: List[str], api_key: Optional[str] = None) -> dict:
     """Translates plain-English formulation requests into validated LP constraints via Llama 3.2."""
-    llm = ChatOllama(model="llama3.2", temperature=0)
+    resolved_key = api_key or os.getenv("GEMINI_API_KEY")
+
+    if resolved_key:
+        llm = ChatGoogleGenerativeAI(
+            model = "gemini-3.8-flash",
+            temperature = 0,
+            api_key = resolved_key
+        )
+    else:
+        llm = ChatOllama(model = "llama3.2", temperature = 0)
     structured_llm = llm.with_structured_output(FormulationConstraints, method="json_schema")
 
     prompt = f"""
