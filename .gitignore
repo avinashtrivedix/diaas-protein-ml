@@ -1,4 +1,18 @@
+# Virtual environments
 .venv/
-data/*.db
+
+# Python bytecode & test caches
 __pycache__/
 *.py[cod]
+.pytest_cache/
+
+# Local SQLite database (auto-built by setup_db.py)
+data/*.db
+
+# Secrets & environment variables (NEVER commit)
+.env
+.streamlit/secrets.toml
+
+# macOS & Jupyter clutter
+.DS_Store
+.ipynb_checkpoints/

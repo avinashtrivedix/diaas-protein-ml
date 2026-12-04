@@ -1,105 +1,150 @@
-# Protein Quality & Amino Acid Bottleneck Prediction
+# Prescriptive AI: Inverse Plant Protein Formulation Engine
 
-An end-to-end machine learning pipeline and inference engine designed to evaluate dietary protein quality from essential amino acid profiles. This project models non-linear nutritional bottlenecks (Liebig’s Law of the Minimum) across compositional simplex data using Centered Log-Ratio (CLR) transformations and tree-based ensembles.
+[![Live App](https://img.shields.io/badge/Streamlit-Live%20Demo-FF4B4B?logo=streamlit&logoColor=white)](https://diaas-protein-ml.streamlit.app)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Solver](https://img.shields.io/badge/SciPy-HiGHS%20LP-8CAAE6?logo=scipy&logoColor=white)](https://scipy.org/)
+[![Tests](https://img.shields.io/badge/Tests-5%2F5%20Pytest%20Passing-2EA44F?logo=pytest&logoColor=white)](#automated-verification)
 
----
+An end-to-end prescriptive optimization system that translates messy natural-language dietary and commercial constraints into mathematically optimal, complete-protein plant blends ($\text{DIAAS} \ge 1.0$).
 
-## Technical Overview
-
-Determining dietary protein quality requires assessing how well a food's amino acid composition meets human physiological requirements. Traditional evaluation metrics (such as AAS and DIAAS) are governed by the **limiting amino acid**—the single essential amino acid present in the lowest concentration relative to human requirement patterns defined by the FAO/WHO:
-
-$$\text{AAS} = \min_{i} \left( \frac{\text{Amino Acid}_i \text{ (mg/g protein)}}{\text{FAO Reference}_i \text{ (mg/g protein)}} \right)$$
-
-This project implements a regression pipeline that maps raw, closed-composition amino acid profiles to their true limiting score and identifies the bottleneck amino acid.
+![Dashboard Preview](assets/dashboard_preview.png)
 
 ---
 
-## Core Engineering & Mathematical Methodology
+## Why This Exists
 
-### 1. Compositional Data & Aitchison Geometry
-Amino acid profiles exist on a constrained simplex ($\sum x_i = 1$). Applying standard Euclidean metrics directly to raw percentages or concentrations induces spurious negative correlations (the closure problem). 
+Individual plant proteins are nutritionally incomplete—legumes (e.g., Pea) are limited in sulfur amino acids (SAA), while grains (e.g., Rice) are limited in Lysine. Finding the exact blend that hits complete-protein quality (FAO adult DIAAS $\ge 1.0$) while minimizing cost or calories under allergen and sensory caps is a constrained multi-objective optimization problem.
 
-To project the data into unconstrained Euclidean space while preserving relative proportions, we apply the **Centered Log-Ratio (CLR)** transformation:
+Pure LLMs parse natural language well but fail at exact constrained arithmetic and silently hallucinate recipes for impossible requests. Pure linear solvers guarantee exact mathematical optima but cannot interpret human intent. This engine strictly decouples the two: **the LLM only translates intent into a validated schema; SQLite and SciPy HiGHS enforce every hard constraint and compute the exact blend.**
 
-$$\text{clr}(x_i) = \ln \left( \frac{x_i}{g(x)} \right), \quad \text{where } g(x) = \left( \prod_{j=1}^{D} x_j \right)^{1/D}$$
+### End-to-End Example
 
-* $x_i$: Concentration of essential amino acid $i$ in mg/g crude protein.
-* $g(x)$: Geometric mean across the essential amino acid vector.
+**Input Prompt:**
+> *"Build me the cheapest soy-free and gluten-free blend, and keep Hemp Seed under 20% because of the taste."*
 
-### 2. Formulating the Ground-Truth Target ($y$)
-Early iterations attempting to predict absolute protein weight ($g / 100g$) from relative compositional ratios failed due to a fundamental scale mismatch ($X$ represented relative percentages, while $y$ was unconstrained absolute mass). 
+**1. Validated Pydantic $\rightarrow$ Solver Payload:**
+```json
+{
+  "objective": "min_cost",
+  "excluded_allergens": ["Soy", "Gluten"],
+  "bounds_config": { "Hemp Seed": [0.0, 0.2] },
+  "min_leucine": null
+}
+```
 
-The target was reformulated to the **Amino Acid Score (AAS)** using the FAO/WHO 2013 adult baseline:
-* **Target ($y$):** Bounded continuous score where $y \ge 1.0$ indicates a complete protein and $y < 1.0$ indicates an incomplete protein.
-* **Distribution:** Well-conditioned ($N=47$, Mean $= 1.08$, Median $= 1.03$, Range: $[0.21, 1.66]$).
+**2. Verified HiGHS Optimal Output (25g Target Protein, DIAAS Floor = 1.00):**
 
----
-
-## Model Benchmarking & Inductive Bias
-
-We benchmarked linear regularization against non-linear decision tree ensembles using 5-Fold Cross-Validation:
-
-| Model Architecture | Cross-Validated $R^2$ (Mean) | 5-Fold Scores | Inductive Fit |
-| :--- | :--- | :--- | :--- |
-| **Ridge Regression ($\alpha=1.0$)** | **0.421** | `[0.562, 0.206, 0.263, 0.691, 0.384]` | Poor (Linear plane cannot capture dynamic $\min()$ operators) |
-| **Random Forest Regressor** | **0.698** | `[0.864, 0.623, 0.498, 0.844, 0.663]` | Strong (Hierarchical splits capture bottleneck conditions) |
-
-### Why Trees Outperform Linear Models
-The target function is fundamentally non-linear:
-$$\text{Score} = \min(R_{\text{Val}}, R_{\text{Lys}}, R_{\text{Leu}}, \dots)$$
-
-* **Ridge Regression** attempts to fit a global hyper-plane across all dimensions simultaneously. Because dairy is bottlenecked by Valine while nuts and cereals are bottlenecked by Lysine, a global linear weight vector gets pulled in conflicting directions.
-* **Random Forest** naturally models piecewise conditional decision boundaries (e.g., *if $\text{clr\_Lys} < \theta_1 \to$ predict via Lysine split; else check Valine split*).
+| Achieved DIAAS | Physical Scoop Size | Cost / Serving | Calories / Serving | Optimal Powder Blend |
+| :---: | :---: | :---: | :---: | :--- |
+| **1.000** | **31.2 g** | **$0.40** | **117.7 kcal** | **66.9%** Pea Isolate + **33.1%** Rice Isolate |
 
 ---
 
-## Out-of-Fold Residual Diagnostics & Failure Modes
+## System Architecture
 
-An out-of-fold residual analysis (`cross_val_predict`) was conducted across the 47 high-precision experimental profiles to diagnose model limitations:
-Food Description             Limiting AA   Actual AAS   Predicted AAS   Residual (y - y_hat)
-Nectarines, raw              Leu           0.208        0.989           -0.781
-Mustard, prepared, yellow    Trp           0.392        1.040           -0.648
-Flaxseed, ground             Lys           1.149        0.816           +0.333
-Sesame butter, creamy        Lys           0.758        1.080           -0.321
-Nuts, pine nuts, raw         Lys           0.830        1.149           -0.318
+```mermaid
+flowchart TD
+    A[Plain-English Prompt / Manual UI Controls] --> B{Input Mode}
+    B -->|AI Parser Tab| C[Hybrid LLM Router<br/>Cloud Gemini 3.8 Flash / Local Ollama Llama 3.2]
+    C --> D[Native JSON Schema + Pydantic<br/>FormulationConstraints]
+    D --> E[Deterministic Guardrail<br/>_sanitize_bounds]
+    E --> F[Parameterized SQLite Filter<br/>Excludes Allergens Before Solving]
+    B -->|Manual Lab Controls| F
+    F --> G[SciPy HiGHS Linear Programming Solver<br/>Protein-Space Optimization]
+    G --> H[Physical Scoop Conversion & KPI Output<br/>Plotly Donut + FAO 9-EAA Radar Chart]
+```
 
+---
 
-### Identified Failure Mechanisms
-1. **Zero-Shot Representation in CV Folds (Mustard / Trp):**
-   * Tryptophan is the limiting amino acid in only 1 out of 47 foods (Mustard). When Mustard was held out in validation folds, the training trees had zero examples of Tryptophan-limited profiles, leading to an overprediction of $+0.65$.
-2. **Leaf Node Shrinkage at Extremes (Nectarines / Leu):**
-   * Random Forest regressor predictions are bounded by the mean of training targets inside terminal leaves. Because 75% of the training distribution sits between $0.84$ and $1.66$, extreme outliers ($0.21$) suffer from regression to the mean.
-3. **Core Cluster Performance:**
-   * For foods within standard dietary bounds ($[0.60, 1.60]$), the model reliably tracks nutritional quality with an average absolute error of $\approx 0.18$.
+## Mathematical Formulation
+
+### 1. Why Optimize in Protein-Contribution Space?
+Optimizing directly over physical powder weights ($g_i$) creates a non-linear fractional program because each ingredient has a distinct protein density ($p_i$). Defining decision variables as **protein contribution shares** $w_i \ge 0$ with $\sum_{i} w_i = 1$ keeps every amino acid digestibility constraint strictly linear.
+
+### 2. Multi-Objective Linear Programs
+Let $a_{i,k}$ denote digestible essential amino acid $k$ (mg/g protein) in ingredient $i$, $R_k$ the FAO adult reference requirement for amino acid $k \in \{1, \dots, 9\}$, $c_i$ the cost per gram of powder, and $e_i$ the calories per gram of powder.
+
+* **Maximize Protein Quality (`max_diaas`) — Epigraph (Maximin) Linearization:**
+  Because $\text{DIAAS} = \min_{k} \left( \frac{\sum_i w_i a_{i,k}}{R_k} \right)$ is non-linear, an auxiliary variable $t$ linearizes the objective:
+
+$$\max_{w, t} \; t \quad \text{subject to} \quad \sum_{i} w_i \frac{a_{i,k}}{R_k} \ge t \;\; \forall k \in \{1,\dots,9\}, \quad \sum_{i} w_i = 1, \quad l_i \le w_i \le u_i$$
+
+* **Minimize Cost (`min_cost`) or Calories (`min_calories`) under a DIAAS Floor ($D_{\min}$):**
+  Objective coefficients are normalized by protein fraction $p_i$ to reflect physical powder required per unit of protein:
+
+$$\min_{w} \sum_{i} \left(\frac{c_i}{p_i}\right) w_i \quad \text{subject to} \quad \sum_{i} w_i \frac{a_{i,k}}{R_k} \ge D_{\min} \;\; \forall k \in \{1,\dots,9\}, \quad \sum_{i} w_i = 1, \quad l_i \le w_i \le u_i$$
+
+### 3. Physical Scoop Mapping
+Once HiGHS returns the optimal protein shares $w_i^*$, physical powder grams per ingredient for a target protein serving $P_{\text{target}}$ (default `25g`) are recovered deterministically:
+
+$$g_i = \frac{w_i^* \cdot P_{\text{target}}}{p_i}, \qquad \text{Scoop Weight} = \sum_{i} g_i$$
+
+---
+
+## Key Engineering & Design Decisions
+
+| Design Choice | Alternative Considered | Why This Architecture Won |
+| :--- | :--- | :--- |
+| **Parameterized SQL Allergen Filtering** | Asking the LLM to avoid allergens in its prompt | Removes restricted ingredients at the database layer before the solver ever sees them—zero chance of probabilistic allergen leakage. |
+| **Pydantic + `_sanitize_bounds` Guardrail** | Raw JSON parsing / trusting LLM output | Enforces strict schema types via native `json_schema`, then deterministically normalizes casing, strips hallucinated ingredient names, and drops inverted bounds ($\min > \max$). |
+| **Hybrid Cloud / Local LLM Routing** | Hardcoding a single cloud API or local Ollama | Uses Google Gemini 3.8 Flash when `GEMINI_API_KEY` is configured (Streamlit Secrets or env var) and automatically falls back to zero-cost local `ChatOllama` (`llama3.2`) for offline development. |
+| **Self-Healing SQLite Bootstrap** | Committing binary `.db` files to Git | `app.py` detects missing database files on fresh clones or ephemeral cloud containers and auto-builds `data/formulation_engine.db` via `setup_db.py`. |
+
+---
+
+## Automated Verification
+
+Unit tests in `tests/test_engine.py` stay strictly deterministic (no external LLM/network calls) so they execute in under 2 seconds in any CI environment.
+
+| Test Case | Invariant Verified |
+| :--- | :--- |
+| `test_sql_allergen_excludes_soy` | SQL `WHERE` filter completely excludes Soy-tagged ingredients before optimization. |
+| `test_sanitize_bounds_blocks_bad_llm_outputs` | Normalizes whitespace/casing, drops hallucinated ingredients, and rejects inverted bounds (`0.8 > 0.2`). |
+| `test_impossible_diaas_returns_infeasible` | Unsatisfiable targets (`min_diaas=1.5`) return a clean `Infeasible` status instead of crashing or hallucinating. |
+| `test_min_cost_is_not_more_expensive_than_max_diaas` | Verifies objective monotonicity: cost-minimized serving cost $\le$ max-DIAAS serving cost. |
+| `test_scoop_percentage_sum_to_100` | Physical powder share percentages sum to `100.0%` ($\pm 0.2\%$ rounding tolerance). |
 
 ---
 
 ## Project Structure
 
+```text
+diaas-protein-ml/
+├── app.py                        # Streamlit UI (AI Parser + Manual Lab Controls + Plotly charts)
+├── setup_db.py                   # SQLite database builder (15 plant protein sources)
+├── src/
+│   ├── agent_parser.py           # Pydantic schema, hybrid Gemini/Ollama router, bound sanitizer
+│   └── optimize_formulation.py   # SQLite loader + SciPy HiGHS multi-objective LP solver
+├── tests/
+│   └── test_engine.py            # 5 deterministic boundary unit tests
+├── assets/
+│   └── dashboard_preview.png     # Live dashboard screenshot
+├── pytest.ini                    # Pytest root pythonpath configuration
+└── requirements.txt              # Slim production dependencies for Streamlit Cloud
+```
+
+---
+
+## Local Setup & Quickstart
+
 ```bash
-├── data/
-│   ├── processed/
-│   │   └── usda_amino_acid_profiles.csv   # Normalized experimental profiles (mg/g)
-│   └── features/
-│       └── features_clr_transformed.csv   # CLR transformed feature space
-├── models/
-│   └── protein_rf_model.joblib            # Serialized pipeline (model + FAO reference schema)
-├── notebooks/
-│   └── exploratory_modeling.ipynb        # EDA, CLR transformations, CV & error analysis
-├── app.py                                 # Streamlit deployment dashboard
-├── requirements.txt                       # Reproducible dependency specification
-└── README.md
-
-
-Getting Started
-1. Clone & Setup Environment
-Bash
-git clone [https://github.com/](https://github.com/)<your-username>/diaas-protein-ml.git
+git clone [https://github.com/avinashtrivedix/diaas-protein-ml.git](https://github.com/avinashtrivedix/diaas-protein-ml.git)
 cd diaas-protein-ml
-
-python3 -m venv .venv
-source .venv/bin/activate
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
-2. Launch the Streamlit DashboardBashstreamlit run app.py
-Key Takeaways & Production RoadmapCompositional Primitives: Log-ratio transformations (CLR) are mandatory when modeling proportional biological compositions to remove simplex correlation artifacts.Non-linear Bottleneck Modeling: Ensembles of decision trees are fundamentally better suited than linear regressions for modeling Liebig bottleneck functions.Next Steps: Ingest USDA SR Legacy to expand the training cohort from $N=47$ to $N \approx 1,200$, addressing the extreme-tail sparsity observed in Tryptophan and low-protein fruits.
+# 1. Build SQLite library & verify all 5 boundary tests
+python setup_db.py
+pytest -v
+
+# 2. Launch dashboard
+# Uses local Ollama (llama3.2) by default; export GEMINI_API_KEY to route via Gemini 3.8 Flash
+streamlit run app.py
+```
+
+---
+
+## Known Limitations & Future Work
+
+* **Sensory & Functional Constraints:** Linear programming optimizes nutritional and cost targets only; real commercial formulation also requires solubility, viscosity, and flavor-masking bounds (currently handled via manual upper-share caps such as capping Hemp Seed at 20%).
+* **Ingredient Scale & Batch Variance:** Reference values cover 15 standardized plant sources; scaling to 80+ USDA/FAO sources with stochastic uncertainty bounds would better capture real agricultural lot-to-lot amino acid variance.
